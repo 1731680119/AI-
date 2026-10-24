@@ -20,6 +20,13 @@ export function listImages(): Promise<ImageRecord[]> {
   return requestJson('/images')
 }
 
+/** 服务端解码图片：TIFF/HEIC 等浏览器不能显示的格式也能预览。 */
+export async function previewImage(file: File): Promise<Blob> {
+  const form = new FormData()
+  form.append('file', file)
+  return (await requestBlob('/images/preview', { method: 'POST', body: form })).blob
+}
+
 export function generateImages(body: GenerateImageRequest): Promise<ImageRecord> {
   return requestJson('/images/generate', {
     method: 'POST',

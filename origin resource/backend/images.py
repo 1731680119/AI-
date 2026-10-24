@@ -7,12 +7,48 @@ import uuid
 from datetime import datetime
 
 from openai import OpenAI
+from PIL import Image, ImageOps
 
 import logging_config as diag
 from paths import IMAGES_DIR as APP_IMAGES_DIR
 
 
 IMAGES_DIR = str(APP_IMAGES_DIR)
+
+
+class ImageInputError(ValueError):
+    """上传内容无法解码为图片。"""
+
+
+def _read_input_image(data: bytes) -> Image.Image:
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            # 多页 TIFF、动图只取第一页/首帧；按 EXIF 校正方向。
+            image = ImageOps.exif_transpose(source)
+            image.load()
+            return image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
+    except Exception as error:
+        raise ImageInputError("无法读取图片，请确认文件完整且为受支持的图片格式（如 PNG、JPEG、TIFF、WebP、HEIC）") from error
+
+
+def preview_image(data: bytes) -> bytes:
+    """生成浏览器能显示的缩略图，不保存用户上传内容。"""
+    image = _read_input_image(data)
+    image.thumbnail((1568, 1568))
+    # JPEG 不带透明通道，预览用白底避免透明区域变黑。
+    background = Image.new("RGB", image.size, "white")
+    background.paste(image, mask=image.getchannel("A") if image.mode == "RGBA" else None)
+    output = io.BytesIO()
+    background.save(output, "JPEG", quality=85)
+    return output.getvalue()
+
+
+def _normalize_input(data: bytes, name: str) -> tuple[bytes, str]:
+    """按内容识别格式，统一为上游图片编辑接口支持的 PNG，保留原始尺寸和透明度。"""
+    image = _read_input_image(data)
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    return output.getvalue(), os.path.splitext(os.path.basename(name or "image"))[0] + ".png"
 
 
 def _ensure_dir():
@@ -195,6 +231,7 @@ def edit_image(
     quality: str,
 ) -> list[str]:
     """垫图编辑，返回保存的文件名列表"""
+    image_bytes, image_name = _normalize_input(image_bytes, image_name)
     final_prompt = build_final_prompt(prompt, negative_prompt)
 
     def call(client: OpenAI, effective_model: str):
@@ -269,6 +306,9 @@ def edit_image_with_references(
             prompt, negative_prompt, model, size, quality,
         )
         return {"files": files, "reference_mode": "none"}
+
+    main_image_bytes, main_image_name = _normalize_input(main_image_bytes, main_image_name)
+    reference_images = [_normalize_input(data, name) for data, name in reference_images]
 
     notes = list(reference_notes or [])
     # 让 notes 与参考图数量对齐，避免提示词错位。

@@ -88,6 +88,18 @@ def generate_images(body: GenerateBody):
     )
 
 
+@router.post("/preview")
+async def preview_image(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "图片超过 30MB 限制")
+    try:
+        preview = await asyncio.to_thread(image_service.preview_image, data)
+    except image_service.ImageInputError as error:
+        raise HTTPException(400, str(error)) from error
+    return Response(content=preview, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/edit")
 async def edit_image(
     file: UploadFile = File(...),
@@ -147,6 +159,8 @@ async def edit_image(
             quality,
             reference_notes=notes,
         )
+    except image_service.ImageInputError as error:
+        raise HTTPException(400, str(error)) from error
     except Exception as error:
         raise HTTPException(500, f"图片编辑失败：{error}") from error
     return db.add_image_record(

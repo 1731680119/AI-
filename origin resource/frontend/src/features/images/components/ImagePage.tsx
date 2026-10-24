@@ -4,7 +4,7 @@ import {
   ArrowLeft,
 } from 'lucide-react'
 import { useStore } from '../../../store'
-import { imageFileUrl } from '../../../services/api'
+import { imageFileUrl, previewImage } from '../../../services/api'
 import { useFileDrop } from '../../../hooks/useFileDrop'
 import { useDesktopChannels, groupByChannel, resolveChannelName } from '../../../hooks/useDesktopChannels'
 import { ExportDialog } from './ExportDialog'
@@ -81,9 +81,22 @@ export function ImagePage() {
     setModelMenu(false)
   }
 
-  const pickFile = (f: File | null) => {
-    if (srcPreview) URL.revokeObjectURL(srcPreview)
-    patch({ srcFile: f, srcPreview: f ? URL.createObjectURL(f) : null })
+  const pickFile = async (f: File | null) => {
+    const previous = useStore.getState().imageDraft.srcPreview
+    if (previous) URL.revokeObjectURL(previous)
+    if (fileInput.current) fileInput.current.value = ''
+    patch({ srcFile: f, srcPreview: null })
+    if (!f) return
+    try {
+      const blob = await previewImage(f)
+      // 删除、换图或新建草稿后，迟到的响应不能把旧图放回来。
+      if (useStore.getState().imageDraft.srcFile !== f) return
+      patch({ srcPreview: URL.createObjectURL(blob) })
+    } catch (error) {
+      if (useStore.getState().imageDraft.srcFile !== f) return
+      patch({ srcFile: null, srcPreview: null })
+      useStore.getState().setError(`「${f.name}」上传失败：${(error as Error).message}`)
+    }
   }
 
   const addRefs = (files: FileList | File[] | null) => {
@@ -101,7 +114,7 @@ export function ImagePage() {
       id: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
       note: '',
-      preview: URL.createObjectURL(file),
+      preview: '',
     }))
     patch({
       refs: [...refs, ...items],
@@ -109,6 +122,19 @@ export function ImagePage() {
         ? `参考图最多 ${MAX_REFERENCES} 张，多余的已忽略`
         : '',
     })
+    for (const item of items) {
+      void previewImage(item.file).then((blob) => {
+        const current = useStore.getState().imageDraft.refs
+        if (!current.some((ref) => ref.id === item.id)) return
+        const preview = URL.createObjectURL(blob)
+        patch({ refs: current.map((ref) => ref.id === item.id ? { ...ref, preview } : ref) })
+      }).catch((error: Error) => {
+        const current = useStore.getState().imageDraft.refs
+        if (!current.some((ref) => ref.id === item.id)) return
+        patch({ refs: current.filter((ref) => ref.id !== item.id) })
+        useStore.getState().setError(`「${item.file.name}」上传失败：${error.message}`)
+      })
+    }
   }
 
   const removeRef = (id: string) => {
@@ -123,18 +149,17 @@ export function ImagePage() {
 
   // 两个投放区各管各的：主图只取第一张并替换，参考图追加（仍受 4 张上限约束）。
   const mainDrop = useFileDrop({
-    accept: 'image',
     disabled: imageBusy,
     onFiles: (files) => pickFile(files[0]),
   })
   const refDrop = useFileDrop({
-    accept: 'image',
     disabled: imageBusy,
     onFiles: (files) => addRefs(files),
   })
 
   const canSubmit =
-    !imageBusy && prompt.trim().length > 0 && (tab === 'generate' || srcFile !== null)
+    !imageBusy && prompt.trim().length > 0 &&
+    (tab === 'generate' || (srcFile !== null && srcPreview !== null && refs.every((ref) => ref.preview)))
 
   const submit = async () => {
     if (!canSubmit) return
@@ -253,9 +278,9 @@ export function ImagePage() {
               className={`image-upload-zone${mainDrop.dragging ? ' drag-over' : ''}`}
               {...mainDrop.dropProps}
             >
-              {srcPreview ? (
+              {srcFile ? (
                 <div className="image-upload-preview">
-                  <img src={srcPreview} alt="主图" />
+                  {srcPreview ? <img src={srcPreview} alt="主图" /> : <span><Loader2 size={20} className="spin" />正在读取图片…</span>}
                   <button className="icon-btn remove" title="移除" onClick={() => pickFile(null)}>
                     <X size={14} />
                   </button>
@@ -269,9 +294,12 @@ export function ImagePage() {
               <input
                 ref={fileInput}
                 type="file"
-                accept="image/*"
                 hidden
-                onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ''
+                  if (file) void pickFile(file)
+                }}
               />
             </div>
 
@@ -287,7 +315,7 @@ export function ImagePage() {
                   {refs.map((item, index) => (
                     <div key={item.id} className="reference-item">
                       <div className="reference-thumb">
-                        <img src={item.preview} alt={`参考图 ${index + 1}`} />
+                        {item.preview ? <img src={item.preview} alt={`参考图 ${index + 1}`} /> : <Loader2 size={20} className="spin" aria-label="正在读取参考图" />}
                         <span className="reference-index">{index + 1}</span>
                         <button
                           className="icon-btn remove"
@@ -320,7 +348,6 @@ export function ImagePage() {
               <input
                 ref={refInput}
                 type="file"
-                accept="image/*"
                 multiple
                 hidden
                 onChange={(e) => {
