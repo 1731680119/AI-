@@ -7,7 +7,15 @@ import type { MessageSearchHit } from '../../types'
 
 /** 左侧导航：统一管理聊天历史、图片历史和两个模式之间的切换。 */
 export function Sidebar() {
-  const { conversations, currentId, sidebarOpen, mode, images, selectedImageId } = useStore()
+  // 精确订阅各自用到的切片：原来 useStore() 全量订阅会让侧栏在每次流式 token、
+  // 每次输入框打字（chatDrafts 变化）时都整体重渲染。改成 selector 后只有这些
+  // 字段真正变化才重渲染。
+  const conversations = useStore((s) => s.conversations)
+  const currentId = useStore((s) => s.currentId)
+  const sidebarOpen = useStore((s) => s.sidebarOpen)
+  const mode = useStore((s) => s.mode)
+  const images = useStore((s) => s.images)
+  const selectedImageId = useStore((s) => s.selectedImageId)
   const selectConversation = useStore((s) => s.selectConversation)
   const newConversation = useStore((s) => s.newConversation)
   const removeConversation = useStore((s) => s.removeConversation)
@@ -284,7 +292,7 @@ export function Sidebar() {
             onClick={() => selectImage(r.id)}
           >
             {r.files[0] && (
-              <img className="thumb" src={imageFileUrl(r.files[0])} alt="" loading="lazy" />
+              <img className="thumb" src={imageFileUrl(r.files[0], 96)} alt="" loading="lazy" />
             )}
             <span className="title">
               {r.prompt || (r.mode === 'edit' ? '图片编辑' : '图片生成')}

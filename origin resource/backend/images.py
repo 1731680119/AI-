@@ -1,4 +1,6 @@
 """图片生成 / 编辑：调用 OpenAI 兼容 images API，文件存储在 data/images/"""
+from __future__ import annotations
+
 import base64
 import io
 import os
@@ -7,10 +9,12 @@ import uuid
 from datetime import datetime
 
 from openai import OpenAI
-from PIL import Image, ImageOps
 
 import logging_config as diag
 from paths import IMAGES_DIR as APP_IMAGES_DIR
+
+# Pillow 延迟到解码/预览图片时再 import，避免拖慢后端冷启动。
+# 类型注解里的 Image.Image 靠 future annotations 变成字符串，不在定义时求值。
 
 
 IMAGES_DIR = str(APP_IMAGES_DIR)
@@ -21,6 +25,7 @@ class ImageInputError(ValueError):
 
 
 def _read_input_image(data: bytes) -> Image.Image:
+    from PIL import Image, ImageOps
     try:
         with Image.open(io.BytesIO(data)) as source:
             # 多页 TIFF、动图只取第一页/首帧；按 EXIF 校正方向。
@@ -33,6 +38,8 @@ def _read_input_image(data: bytes) -> Image.Image:
 
 def preview_image(data: bytes) -> bytes:
     """生成浏览器能显示的缩略图，不保存用户上传内容。"""
+    from PIL import Image
+
     image = _read_input_image(data)
     image.thumbnail((1568, 1568))
     # JPEG 不带透明通道，预览用白底避免透明区域变黑。

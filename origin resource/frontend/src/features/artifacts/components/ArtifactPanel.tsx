@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Copy, Download, History, X } from 'lucide-react'
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
-import { oneLight, oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
+import { SyntaxHighlighter, oneLight, oneDark } from '../../../lib/highlight'
 import { useStore } from '../../../store'
 import { artifactTitle, collectVersions, type ArtifactVersion } from '../artifactVersions'
 

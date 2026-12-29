@@ -228,10 +228,31 @@ def export_image(body: ExportBody):
 
 
 @router.get("/file/{name}")
-def get_image_file(name: str):
+def get_image_file(name: str, w: int | None = None):
     safe_name = os.path.basename(name)
     path = os.path.join(image_service.IMAGES_DIR, safe_name)
     if not os.path.exists(path):
         raise HTTPException(404, "图片不存在")
-    return FileResponse(path)
+    if w is None:
+        return FileResponse(path)
+    # 缩略图：侧栏小图原来直接拿 1920px 原图，解码内存大、列表一多就卡。
+    # 这里按宽缩放并把结果缓存到 .thumbs/，同名同宽只缩一次。PIL 延迟导入，
+    # 只有真请求缩略图时才加载。缩放失败退回原图，不挡住显示。
+    width = max(16, min(1024, w))
+    thumb_dir = os.path.join(image_service.IMAGES_DIR, ".thumbs")
+    thumb_path = os.path.join(thumb_dir, f"{safe_name}@{width}.jpg")
+    if not os.path.exists(thumb_path):
+        try:
+            from PIL import Image
+
+            os.makedirs(thumb_dir, exist_ok=True)
+            with Image.open(path) as im:
+                if im.width <= width:
+                    return FileResponse(path)
+                height = max(1, round(im.height * width / im.width))
+                resized = im.convert("RGB").resize((width, height), Image.LANCZOS)
+                resized.save(thumb_path, "JPEG", quality=82)
+        except Exception:
+            return FileResponse(path)
+    return FileResponse(thumb_path)
 

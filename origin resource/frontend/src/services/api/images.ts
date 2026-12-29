@@ -67,8 +67,10 @@ export function deleteImageRecord(id: string): Promise<void> {
   return requestVoid(`/images/${id}`, { method: 'DELETE' })
 }
 
-export function imageFileUrl(name: string): string {
-  return `${API_BASE}/images/file/${encodeURIComponent(name)}`
+export function imageFileUrl(name: string, width?: number): string {
+  const base = `${API_BASE}/images/file/${encodeURIComponent(name)}`
+  // 带 w 时后端返回按宽缩放的缓存缩略图（侧栏小图用），不带则返回原图。
+  return width ? `${base}?w=${width}` : base
 }
 
 export function migrateOldImages(): Promise<{ imported: number }> {

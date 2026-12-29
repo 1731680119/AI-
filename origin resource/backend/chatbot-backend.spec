@@ -4,8 +4,14 @@
 用法（在 backend 目录下）：
     pyinstaller --noconfirm chatbot-backend.spec
 
-产物：dist/chatbot-backend.exe（onefile，console 子系统，由 Electron 主进程
-以 `chatbot-backend.exe --port <port>` 方式启动并接管 stdout/stderr）。
+产物：dist/chatbot-backend/ 文件夹（onedir，console 子系统），里面有
+chatbot-backend.exe 和 _internal/。由 Electron 主进程以
+`chatbot-backend/chatbot-backend.exe --port <port>` 方式启动并接管 stdout/stderr。
+
+为什么用 onedir 而不是 onefile：onefile 每次冷启动都要把几十 MB 解包到
+%TEMP%\\_MEIxxxx，还会被 Defender 整包扫一遍，刚升级时尤其慢（实测可达几十秒）。
+onedir 启动即跑、无需解包，冷启动从数秒降到一两秒。代价是安装目录里多一个
+文件夹，由 extraResources 整体拷进 resources/backend/。
 """
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
@@ -105,9 +111,8 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="chatbot-backend",
     debug=False,
     bootloader_ignore_signals=False,
@@ -121,4 +126,16 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+# onedir：二进制和数据文件放进 dist/chatbot-backend/_internal/，exe 启动时
+# 直接从同目录加载，不再每次解包到临时目录。
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="chatbot-backend",
 )

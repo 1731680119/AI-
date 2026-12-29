@@ -19,9 +19,14 @@ def now_iso() -> str:
 @contextmanager
 def get_db():
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # WAL 让读写并发不互相阻塞（流式写消息时仍能读会话列表）；busy_timeout 兜住
+    # 偶发写锁竞争；synchronous=NORMAL 在 WAL 下既安全又少刷盘。journal_mode 本身
+    # 是持久属性，在 init_db 里设一次即可，这里不必重复。
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA synchronous = NORMAL")
     try:
         yield conn
         conn.commit()
@@ -36,6 +41,9 @@ def get_db():
 
 def init_db():
     with get_db() as db:
+        # 切到 WAL（写前日志）：默认 rollback journal 下读写互斥，流式回答频繁写
+        # 消息时会挡住侧边栏的会话列表读取。WAL 是持久设置，旧库首次启动切一次即可。
+        db.execute("PRAGMA journal_mode = WAL")
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS conversations (

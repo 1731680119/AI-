@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check, ChevronDown, ChevronLeft, ChevronRight, Copy, CornerDownRight,
   Loader2, Pencil, RefreshCw, Sparkles,
@@ -10,23 +10,54 @@ import { ToolCallBlock } from './ToolCallBlock'
 import { activePathOf } from '../exportConversation'
 import type { Message } from '../../../types'
 
-/** 从消息树推导当前激活路径（实现与导出共用）。 */
-function useActivePath(): Message[] {
+const EMPTY_SIBLINGS: Message[] = []
+
+/**
+ * 当前激活路径 + 预计算的「同 parent 同角色兄弟」表。
+ *
+ * 原来每条消息的 BranchNav 都订阅整个 tree，并在每次渲染时 filter+sort 全部
+ * 消息——流式输出每个 token 都触发一遍，消息一多就是 O(n²)。这里把兄弟分组集中
+ * 算一次（O(n log n)），并用 ref 缓存按 id 签名复用数组引用：历史消息的兄弟集合
+ * 在流式期间不变，引用稳定，配合下面的 memo 就能整条跳过重渲染。
+ */
+function useMessageTree() {
   const tree = useStore((s) => s.tree)
-  return useMemo(() => activePathOf(tree), [tree])
+  const path = useMemo(() => activePathOf(tree), [tree])
+  const cacheRef = useRef<Map<string, { sig: string; arr: Message[] }>>(new Map())
+  const siblingsMap = useMemo(() => {
+    const groups = new Map<string, Message[]>()
+    if (tree) {
+      for (const m of tree.messages) {
+        if (m.id.startsWith('temp-')) continue
+        const key = `${m.parent_id ?? ''}|${m.role}`
+        let arr = groups.get(key)
+        if (!arr) { arr = []; groups.set(key, arr) }
+        arr.push(m)
+      }
+    }
+    const result = new Map<string, Message[]>()
+    const nextCache = new Map<string, { sig: string; arr: Message[] }>()
+    for (const [key, arr] of groups) {
+      arr.sort((a, b) => a.created_at.localeCompare(b.created_at))
+      const sig = arr.map((m) => m.id).join(',')
+      const prev = cacheRef.current.get(key)
+      const stable = prev && prev.sig === sig ? prev.arr : arr
+      result.set(key, stable)
+      nextCache.set(key, { sig, arr: stable })
+    }
+    cacheRef.current = nextCache
+    return result
+  }, [tree])
+  return { path, siblingsMap }
 }
 
-/** 分支导航：同一 parent 下的同角色兄弟节点 */
-function BranchNav({ msg }: { msg: Message }) {
-  const tree = useStore((s) => s.tree)
+/** 分支导航：兄弟列表由上层预计算传入，不再各自订阅整棵树。 */
+const BranchNav = memo(function BranchNav({ msg, siblings }: { msg: Message; siblings: Message[] }) {
   const switchBranch = useStore((s) => s.switchBranch)
   const streaming = useStore((s) => s.streaming)
-  if (!tree) return null
-  const siblings = tree.messages
-    .filter((m) => m.parent_id === msg.parent_id && m.role === msg.role && !m.id.startsWith('temp-'))
-    .sort((a, b) => a.created_at.localeCompare(b.created_at))
   if (siblings.length < 2) return null
   const idx = siblings.findIndex((m) => m.id === msg.id)
+  if (idx < 0) return null
   return (
     <span className="branch-nav">
       <button
@@ -44,7 +75,7 @@ function BranchNav({ msg }: { msg: Message }) {
       </button>
     </span>
   )
-}
+})
 
 function CopyAction({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -83,7 +114,7 @@ function ThinkingBlock({ msg }: { msg: Message }) {
   )
 }
 
-function UserMessage({ msg }: { msg: Message }) {
+const UserMessage = memo(function UserMessage({ msg, siblings }: { msg: Message; siblings: Message[] }) {
   const sendMessage = useStore((s) => s.sendMessage)
   const streaming = useStore((s) => s.streaming)
   const [editing, setEditing] = useState(false)
@@ -141,7 +172,7 @@ function UserMessage({ msg }: { msg: Message }) {
         )}
         {msg.content && <div className="user-bubble">{msg.content}</div>}
         <div className="msg-actions">
-          <BranchNav msg={msg} />
+          <BranchNav msg={msg} siblings={siblings} />
           <CopyAction text={msg.content} />
           {!msg.id.startsWith('temp-') && (
             <button
@@ -159,11 +190,18 @@ function UserMessage({ msg }: { msg: Message }) {
       </div>
     </div>
   )
-}
+})
 
-function AssistantMessage({ msg, isLast }: { msg: Message; isLast: boolean }) {
+const AssistantMessage = memo(function AssistantMessage(
+  { msg, isLast, siblings }: { msg: Message; isLast: boolean; siblings: Message[] },
+) {
   const sendMessage = useStore((s) => s.sendMessage)
   const streaming = useStore((s) => s.streaming)
+  // 流式期间正文每个 token 都在长，直接交给 Markdown 会逐 token 重跑
+  // remark/rehype/KaTeX/高亮。useDeferredValue 让重解析延后到空闲帧，
+  // 结束时（streaming=false）立刻用完整正文，不丢内容。
+  const deferredContent = useDeferredValue(msg.content)
+  const renderedContent = msg.streaming ? deferredContent : msg.content
   return (
     <div className="msg-row assistant">
       <div className="assistant-block">
@@ -173,7 +211,7 @@ function AssistantMessage({ msg, isLast }: { msg: Message; isLast: boolean }) {
         ))}
         {msg.content ? (
           <>
-            <Markdown content={msg.content} messageId={msg.id} />
+            <Markdown content={renderedContent} messageId={msg.id} />
             {msg.streaming && <span className="stream-cursor" />}
           </>
         ) : (
@@ -186,7 +224,7 @@ function AssistantMessage({ msg, isLast }: { msg: Message; isLast: boolean }) {
         )}
         {!msg.streaming && (
           <div className="msg-actions">
-            <BranchNav msg={msg} />
+            <BranchNav msg={msg} siblings={siblings} />
             <CopyAction text={msg.content} />
             {!msg.id.startsWith('temp-') && (
               <>
@@ -214,7 +252,7 @@ function AssistantMessage({ msg, isLast }: { msg: Message; isLast: boolean }) {
       </div>
     </div>
   )
-}
+})
 
 function Welcome() {
   const hour = new Date().getHours()
@@ -229,7 +267,7 @@ function Welcome() {
 
 /** 根据当前激活分支渲染消息，并负责流式回答期间的跟随滚动。 */
 export function MessageList() {
-  const path = useActivePath()
+  const { path, siblingsMap } = useMessageTree()
   const currentId = useStore((s) => s.currentId)
   const streaming = useStore((s) => s.streaming)
   const loading = useStore((s) => !!s.currentId && !s.tree)
@@ -274,11 +312,12 @@ export function MessageList() {
   return (
     <div className="messages" ref={scrollRef}>
       <div className="messages-inner">
-        {path.map((m, i) =>
-          m.role === 'user'
-            ? <UserMessage key={m.id} msg={m} />
-            : <AssistantMessage key={m.id} msg={m} isLast={i === path.length - 1} />,
-        )}
+        {path.map((m, i) => {
+          const siblings = siblingsMap.get(`${m.parent_id ?? ''}|${m.role}`) ?? EMPTY_SIBLINGS
+          return m.role === 'user'
+            ? <UserMessage key={m.id} msg={m} siblings={siblings} />
+            : <AssistantMessage key={m.id} msg={m} isLast={i === path.length - 1} siblings={siblings} />
+        })}
       </div>
     </div>
   )

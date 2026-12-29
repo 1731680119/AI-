@@ -14,23 +14,34 @@
 3. **转换只在内存里做**，返回 bytes 交给路由层直接吐给前端，不落临时文件——
    落盘就要考虑清理，而这里没有任何需要保留的中间产物。
 """
+from __future__ import annotations
+
 import io
 import os
 from functools import lru_cache
 
-from PIL import Image
+# Pillow 与 pillow-heif 都延迟到真正导出/探测格式时再 import：pillow-heif 带着
+# libheif/aom 的二进制，启动即加载会拖慢后端冷启动。类型注解里的 Image.Image
+# 靠上面的 future annotations 变成字符串，不在定义时求值。
+
+_heif_registered = False
 
 
-# pillow-heif 只需要注册一次；注册失败（没装 / wheel 不带编码器）不影响其余格式。
-try:  # pragma: no cover - 取决于运行环境是否装了 pillow-heif
-    import pillow_heif
+def _ensure_heif() -> None:
+    """注册 HEIF/AVIF 编解码器，只跑一次。缺库只是少两种格式，不该让后端起不来。"""
+    global _heif_registered
+    if _heif_registered:
+        return
+    _heif_registered = True
+    try:  # pragma: no cover - 取决于运行环境是否装了 pillow-heif
+        import pillow_heif
 
-    pillow_heif.register_heif_opener()
-    if hasattr(pillow_heif, "register_avif_opener"):
-        # pillow-heif 1.x 起 AVIF 由 Pillow 自己接管，这个函数可能已经没有了。
-        pillow_heif.register_avif_opener()
-except Exception:  # noqa: BLE001 - 缺这个库只是少两种格式，不该让后端起不来
-    pillow_heif = None
+        pillow_heif.register_heif_opener()
+        if hasattr(pillow_heif, "register_avif_opener"):
+            # pillow-heif 1.x 起 AVIF 由 Pillow 自己接管，这个函数可能已经没有了。
+            pillow_heif.register_avif_opener()
+    except Exception:  # noqa: BLE001 - 缺这个库只是少两种格式
+        pass
 
 
 # key 是前后端约定的格式标识，pil 是 Pillow 的 format 名（两者不总是一样）。
@@ -114,6 +125,9 @@ def _probe_kwargs(spec: dict) -> dict:
 @lru_cache(maxsize=1)
 def available_formats() -> tuple[dict, ...]:
     """真正能编码出来的格式清单。首次调用会逐个试存一张 2x2 小图。"""
+    from PIL import Image
+
+    _ensure_heif()
     result = []
     for spec in _FORMAT_TABLE:
         probe = Image.new("RGB", (2, 2), "white")
@@ -143,6 +157,8 @@ def _parse_color(value: str) -> tuple[int, int, int]:
 
 def _flatten(image: Image.Image, background: str) -> Image.Image:
     """把透明通道压到纯色背景上，供 JPEG/BMP/PDF 这些不支持透明的格式使用。"""
+    from PIL import Image
+
     if image.mode not in ("RGBA", "LA", "P"):
         return image.convert("RGB")
     rgba = image.convert("RGBA")
@@ -153,6 +169,8 @@ def _flatten(image: Image.Image, background: str) -> Image.Image:
 
 def _resize(image: Image.Image, width: int | None, height: int | None) -> Image.Image:
     """按需缩放。只给一边时另一边按原比例推算，两边都不给就原样返回。"""
+    from PIL import Image
+
     if not width and not height:
         return image
     src_w, src_h = image.size
@@ -187,6 +205,9 @@ def convert(
     height: int | None = None,
 ) -> tuple[bytes, str, str]:
     """转换单张图，返回 (文件内容, 建议文件名, MIME)。"""
+    from PIL import Image
+
+    _ensure_heif()
     spec = _BY_KEY.get(fmt)
     if spec is None:
         raise ExportError(f"不支持的导出格式：{fmt}")

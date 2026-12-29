@@ -2,15 +2,13 @@
 import base64
 import os
 import uuid
-
-import fitz  # PyMuPDF
-import docx
-import openpyxl
-from pptx import Presentation
-from PIL import Image, ImageOps
 from io import BytesIO
 
 from paths import UPLOAD_DIR as APP_UPLOAD_DIR
+
+# 重依赖（PyMuPDF / python-docx / openpyxl / python-pptx / Pillow）一律延迟到
+# 对应解析函数内部再 import：它们只在用户上传附件时才用得到，放在模块顶部会
+# 拖慢后端冷启动（PyMuPDF 单独就要近 1s），还会被 PyInstaller 全量打进 exe。
 
 
 UPLOAD_DIR = str(APP_UPLOAD_DIR)
@@ -97,6 +95,7 @@ def save_upload(filename: str, data: bytes) -> dict:
 
 def _image_to_data_url(data: bytes, ext: str) -> str:
     """压缩图片并转 data URL"""
+    from PIL import Image, ImageOps
     try:
         img = Image.open(BytesIO(data))
         img = ImageOps.exif_transpose(img)
@@ -115,8 +114,9 @@ def _image_to_data_url(data: bytes, ext: str) -> str:
 
 
 def _parse_pdf(data: bytes, max_pages: int = 50) -> str:
+    import pymupdf  # 延迟导入：PyMuPDF 启动 import 近 1s，只在解析 PDF 时才需要
     try:
-        doc = fitz.open(stream=data, filetype="pdf")
+        doc = pymupdf.open(stream=data, filetype="pdf")
         parts = []
         for i, page in enumerate(doc):
             if i >= max_pages:
@@ -130,6 +130,7 @@ def _parse_pdf(data: bytes, max_pages: int = 50) -> str:
 
 
 def _parse_docx(data: bytes) -> str:
+    import docx
     try:
         d = docx.Document(BytesIO(data))
         parts = [p.text for p in d.paragraphs]
@@ -153,6 +154,7 @@ def _decode_text(data: bytes) -> str:
 
 def _parse_xlsx(data: bytes, max_rows: int = 500) -> str:
     """按工作表导出成 TSV。只取有值的区域，空表也标出来。"""
+    import openpyxl
     try:
         # data_only 取公式算出的值；只读模式省内存。
         wb = openpyxl.load_workbook(BytesIO(data), data_only=True, read_only=True)
@@ -182,6 +184,7 @@ def _parse_xlsx(data: bytes, max_rows: int = 500) -> str:
 
 def _parse_pptx(data: bytes) -> str:
     """逐页导出文本框和表格内容，并保留备注。"""
+    from pptx import Presentation
     try:
         prs = Presentation(BytesIO(data))
     except Exception as e:

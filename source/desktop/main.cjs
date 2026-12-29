@@ -456,9 +456,11 @@ async function startBackend() {
   const frontendDir = app.isPackaged
     ? path.join(process.resourcesPath, 'frontend')
     : path.resolve(__dirname, '..', 'frontend')
+  // onedir 产物：exe 在 backend/chatbot-backend/ 文件夹里（同目录有 _internal/），
+  // 不再是单文件 backend/chatbot-backend.exe。见 backend/chatbot-backend.spec。
   const executable = app.isPackaged
-    ? path.join(process.resourcesPath, 'backend', 'chatbot-backend.exe')
-    : path.resolve(__dirname, '..', 'backend', 'chatbot-backend.exe')
+    ? path.join(process.resourcesPath, 'backend', 'chatbot-backend', 'chatbot-backend.exe')
+    : path.resolve(__dirname, '..', 'backend', 'chatbot-backend', 'chatbot-backend.exe')
   const logDir = diag.paths().logDir
   fs.mkdirSync(logDir, { recursive: true })
   // 后端自己写结构化日志，这里只留一份原始 stdout/stderr，便于排查启动阶段的问题。
